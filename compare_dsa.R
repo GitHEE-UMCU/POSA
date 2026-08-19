@@ -230,15 +230,26 @@ run_exact_owsa_percentile <- function(quantile_fns, params_basecase, FUN,
 #' ow_psa <- run_owsa_psa(qfns, FUN, outcome = "Effect", strategies = "S",
 #'                         sweep_params = "x", inner_n = 500, seed = 1)
 #' attr(ow_psa, "inner_ranges") # what values of y were actually sampled, per x point
+#'
+#' @param keep_draws Logical, default FALSE. When TRUE, also attaches every
+#'   individual inner-loop draw (pre-collapse) as a long data.frame in the
+#'   \code{"draws"} attribute, columns \code{parameter, param_val, strategy,
+#'   outcome_val} -- one row per (swept parameter, outer grid point, inner
+#'   draw, strategy). This is what feeds the distribution-style plots
+#'   (build_dsa_distribution_facets(), build_density_strip() in
+#'   pdsa_functions.R); the default owsa return value only keeps the
+#'   per-point mean, which those plots can't use.
 run_owsa_psa <- function(quantile_fns, FUN, outcome, strategies,
                           grid = percentile_grid(),
                           sweep_params = names(quantile_fns),
-                          inner_n = 1000, seed = NULL) {
+                          inner_n = 1000, seed = NULL, keep_draws = FALSE) {
   if (!is.null(seed)) set.seed(seed)
   all_params <- names(quantile_fns)
   param_table_all <- NULL
   outcome_rows <- NULL
   inner_ranges <- NULL
+  draws <- if (keep_draws) vector("list", length(sweep_params) * length(grid)) else NULL
+  draw_i <- 0L
 
   for (p in sweep_params) {
     inner_params <- setdiff(all_params, p)
@@ -261,6 +272,15 @@ run_owsa_psa <- function(quantile_fns, FUN, outcome, strategies,
       }))
       colnames(inner_out) <- strategies
 
+      if (keep_draws) {
+        draw_i <- draw_i + 1L
+        draws[[draw_i]] <- data.frame(
+          parameter = p, param_val = v,
+          strategy = rep(strategies, each = inner_n),
+          outcome_val = as.vector(inner_out)
+        )
+      }
+
       # collapse the inner_n draws to one mean row -- this mean IS the PDSA
       # scenario-point outcome (equivalent to PDSA.R's aggregate(..., mean))
       outcome_rows <- rbind(outcome_rows, colMeans(inner_out, na.rm = TRUE))
@@ -281,6 +301,7 @@ run_owsa_psa <- function(quantile_fns, FUN, outcome, strategies,
                                 strategies = strategies)
   result <- owsa(dsa_obj, outcome = "eff")
   attr(result, "inner_ranges") <- inner_ranges
+  if (keep_draws) attr(result, "draws") <- do.call(rbind, draws)
   result
 }
 

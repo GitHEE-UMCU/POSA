@@ -133,4 +133,123 @@ build_decile_lineplot <- function(df, x_col, y_col, group_col, y_label,
     theme(legend.title = element_blank(), legend.position = "right")
 }
 
+### --------------------------- Distribution plots ---------------------------- ###
+
+#' Classify a percentile-grid scenario as "lower" or "upper" half relative to
+#' the median (0.5), for the red/teal split used by build_dsa_distribution_facets().
+#' The exact mid-point scenario (percentile == mid) belongs to neither arm and
+#' is returned as NA, matching how the tornado plots' "lower"/"upper" dodge
+#' groups already exclude the base-case scenario.
+dsa_side <- function(percentile, mid = 0.5) {
+  ifelse(percentile < mid, "lower", ifelse(percentile > mid, "upper", NA_character_))
+}
+
+#' Vreman-manuscript-style distribution plot: one facet per parameter, PSA
+#' draws colored by whether their scenario sits in the lower (red) or upper
+#' (teal) half of that parameter's percentile grid, with a dashed reference
+#' line at the base-case outcome value.
+#'
+#' Needs raw per-draw data, not the per-scenario mean the tornado plots use --
+#' e.g. the original \code{dat} loaded by load_psa_files() before
+#' aggregate_by_scenario() collapses it, or run_owsa_psa(..., keep_draws =
+#' TRUE)'s \code{"draws"} attribute (compare_dsa.R).
+#'
+#' @param df long data.frame, one row per PSA draw.
+#' @param param_col column identifying which parameter's facet a draw belongs to.
+#' @param value_col numeric outcome column (e.g. relICER, relINMB).
+#' @param side_col column with values "lower"/"upper" (see dsa_side()); rows
+#'   with any other value (e.g. NA for the mid-point scenario) are dropped.
+#' @param x_label x-axis label.
+#' @param basecase_value reference value for the dashed vline, default 0
+#'   (appropriate for outcomes already centered by center_by_parameter()).
+#' @param type "histogram" (default) or "density".
+#' @param bins histogram bin count; ignored when type = "density".
+build_dsa_distribution_facets <- function(df, param_col, value_col, side_col,
+                                           x_label, basecase_value = 0,
+                                           type = c("histogram", "density"), bins = 30) {
+  type <- match.arg(type)
+  df <- df[!is.na(df[[side_col]]), ]
+
+  p <- ggplot(df, aes(x = .data[[value_col]], fill = .data[[side_col]]))
+  p <- p + if (type == "histogram") {
+    geom_histogram(bins = bins, alpha = 0.7, position = "identity", colour = NA)
+  } else {
+    geom_density(alpha = 0.5, colour = NA)
+  }
+  p +
+    facet_wrap(vars(.data[[param_col]])) +
+    scale_fill_manual(values = c(lower = "#F8766D", upper = "#00BFC4"), guide = "none") +
+    geom_vline(xintercept = basecase_value, linetype = "dashed", color = "grey40") +
+    scale_x_continuous(name = x_label) +
+    theme(panel.grid.minor = element_blank(),
+          panel.background = element_rect(fill = "white", colour = "grey80"),
+          strip.background = element_rect(fill = "grey95", colour = "grey80"))
+}
+
+#' Density-strip plot (Jackson 2008 style, as used for the posterior-distribution
+#' figures in Jackson/Sharples/Thompson): one horizontal strip per row, shading
+#' intensity proportional to that row's kernel density (each row normalized to
+#' its own max, so every row's mode reads as fully black regardless of spread),
+#' a long tick at the mean, and two short ticks at the 10%/90% quantiles.
+#'
+#' Needs raw draws per row, same as build_dsa_distribution_facets() -- one row
+#' in \code{df} per PSA draw, not per-scenario summary stats.
+#'
+#' @param df long data.frame, one row per draw.
+#' @param row_col column identifying which strip a draw belongs to (e.g.
+#'   parameter name, or a scenario/model label).
+#' @param value_col numeric outcome column.
+#' @param x_label x-axis label.
+#' @param row_order optional character vector giving row_col's levels top to
+#'   bottom as plotted; default is order of first appearance in df.
+#' @param basecase_value optional reference vline (e.g. 0).
+#' @param n_grid number of x-axis points the density is evaluated at per strip,
+#'   shared across all strips so they align on one x-axis.
+#' @param strip_height strip thickness in row units (0-1).
+build_density_strip <- function(df, row_col, value_col, x_label,
+                                 row_order = NULL, basecase_value = NULL,
+                                 n_grid = 512, strip_height = 0.6) {
+  rows <- if (is.null(row_order)) unique(df[[row_col]]) else row_order
+  row_y <- setNames(seq_along(rows), rows)  # first row plotted at bottom (y = 1)...
+  xr <- range(df[[value_col]], na.rm = TRUE)
+  bin_width <- diff(xr) / (n_grid - 1)
+
+  strip_data <- do.call(rbind, lapply(rows, function(r) {
+    x <- df[[value_col]][df[[row_col]] == r]
+    d <- density(x, from = xr[1], to = xr[2], n = n_grid)
+    data.frame(y = row_y[[r]], x = d$x, dens = d$y / max(d$y))
+  }))
+
+  tick_data <- do.call(rbind, lapply(rows, function(r) {
+    x <- df[[value_col]][df[[row_col]] == r]
+    q <- quantile(x, c(0.1, 0.9), na.rm = TRUE)
+    data.frame(y = row_y[[r]], mean = mean(x, na.rm = TRUE), q10 = q[[1]], q90 = q[[2]])
+  }))
+
+  p <- ggplot() +
+    geom_tile(data = strip_data, aes(x = x, y = y, alpha = dens),
+              fill = "black", width = bin_width, height = strip_height) +
+    scale_alpha_continuous(range = c(0, 1), guide = "none") +
+    geom_segment(data = tick_data,
+                 aes(x = mean, xend = mean, y = y - strip_height * 0.45, yend = y + strip_height * 0.45),
+                 colour = "black", linewidth = 0.6) +
+    geom_segment(data = tick_data,
+                 aes(x = q10, xend = q10, y = y - strip_height * 0.3, yend = y + strip_height * 0.3),
+                 colour = "black", linewidth = 0.4) +
+    geom_segment(data = tick_data,
+                 aes(x = q90, xend = q90, y = y - strip_height * 0.3, yend = y + strip_height * 0.3),
+                 colour = "black", linewidth = 0.4) +
+    scale_x_continuous(name = x_label) +
+    scale_y_continuous(name = NULL, breaks = row_y, labels = names(row_y),
+                        expand = expansion(add = 0.6)) +
+    theme(panel.background = element_rect(fill = "white", colour = "black"),
+          panel.grid.major.y = element_line(colour = "grey90"),
+          panel.grid.minor = element_blank())
+
+  if (!is.null(basecase_value)) {
+    p <- p + geom_vline(xintercept = basecase_value, linetype = "dashed", colour = "grey50")
+  }
+  p
+}
+
 ### -------------------------- End of pdsa_functions.R ----------------------- ###
